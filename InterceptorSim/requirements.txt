@@ -1,7 +1,4 @@
 numpy
-scipy
-simpy
-networkx
 matplotlib
-pandas
+torch
 pytest

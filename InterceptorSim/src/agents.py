@@ -15,12 +15,13 @@ class Agent:
         self.cap_speed = float(cap_speed)
         self.max_turn_rate = float(max_turn_rate)
         self.velocity = self.get_velocity()
-
+# initializes, position as an array and returns velocity using the function below
     def get_velocity(self):
         return self.speed * np.array([
             np.cos(self.heading),
             np.sin(self.heading)
         ])
+    #return as a vector size[xi + yj]
 
     def update(self, turn_rate, acceleration, dt):
         turn_rate = np.clip(

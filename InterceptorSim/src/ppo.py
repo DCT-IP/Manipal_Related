@@ -1,0 +1,347 @@
+import torch
+import torch.nn as nn
+from torch.distributions import Normal
+
+class ActorCritic(nn.Module):
+    def __init__(
+        self,
+        obs_dim=6,
+        action_dim=1,
+        action_limit=1.5,
+        hidden_dim=128
+    ):
+        super().__init__()
+
+        self.action_limit = action_limit
+        # Actor: estimates the mean action
+        self.actor = nn.Sequential(
+            nn.Linear(obs_dim, hidden_dim),
+            nn.Tanh(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.Tanh(),
+            nn.Linear(hidden_dim, action_dim)
+        )
+        # Learnable exploration parameter
+        self.log_std = nn.Parameter(
+            torch.zeros(action_dim)
+        )
+        # Critic: estimates state value
+        self.critic = nn.Sequential(
+            nn.Linear(obs_dim, hidden_dim),
+            nn.Tanh(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.Tanh(),
+            nn.Linear(hidden_dim, 1)
+        )
+
+    def get_action_and_value(
+        self,
+        obs,
+        latent_action=None
+    ):
+        # Actor output
+        mean = self.actor(obs)
+        std = torch.exp(self.log_std)
+        distribution = Normal(mean, std)
+        # Sample action before tanh transformation
+        if latent_action is None:
+            latent_action = distribution.sample()
+        # Bound action between -action_limit and +action_limit
+        squashed_action = torch.tanh(latent_action)
+        action = squashed_action * self.action_limit
+        # Log probability correction for tanh transformation
+        log_prob = distribution.log_prob(latent_action)
+        correction = torch.log(
+            1 - squashed_action.pow(2) + 1e-6
+        )
+        log_prob = (
+            log_prob - correction - torch.log(
+                torch.tensor(
+                    self.action_limit,
+                    device=obs.device
+                )
+            )
+        )
+        log_prob = log_prob.sum(dim=-1)
+        # Approximate entropy using the original Gaussian
+        entropy = distribution.entropy().sum(dim=-1)
+        # Critic output
+        value = self.critic(obs).squeeze(-1)
+        return (
+            action,
+            log_prob,
+            entropy,
+            value,
+            latent_action
+        )
+
+class RolloutBuffer:
+    def __init__(self):
+        self.observations = []
+        self.latent_actions = []
+        self.log_probs = []
+        self.rewards = []
+        self.dones = []
+        self.values = []
+
+    def store(
+        self,
+        observation,
+        latent_action,
+        log_prob,
+        reward,
+        done,
+        value
+    ):
+        self.observations.append(observation)
+        self.latent_actions.append(latent_action)
+        self.log_probs.append(log_prob)
+        self.rewards.append(reward)
+        self.dones.append(done)
+        self.values.append(value)
+
+    def get(self):
+        return {
+            "observations": torch.stack(self.observations),
+            "latent_actions": torch.stack(self.latent_actions),
+            "log_probs": torch.stack(self.log_probs),
+            "rewards": torch.tensor(
+                self.rewards,
+                dtype=torch.float32
+            ),
+            "dones": torch.tensor(
+                self.dones,
+                dtype=torch.float32
+            ),
+            "values": torch.stack(self.values)
+        }
+
+    def clear(self):
+        self.observations.clear()
+        self.latent_actions.clear()
+        self.log_probs.clear()
+        self.rewards.clear()
+        self.dones.clear()
+        self.values.clear()
+
+    def __len__(self):
+        return len(self.rewards)
+
+
+
+def compute_gae(
+    rewards,
+    dones,
+    values,
+    next_value,
+    next_done,
+    gamma=0.99,
+    gae_lambda=0.95
+):
+    advantages = torch.zeros_like(rewards)
+    last_gae = 0.0
+    for t in reversed(range(len(rewards))):
+        if t == len(rewards) - 1:
+            next_non_terminal = 1.0 - next_done
+            next_value_t = next_value
+        else:
+            next_non_terminal = 1.0 - dones[t]
+            next_value_t = values[t + 1]
+        delta = (
+            rewards[t]
+            + gamma * next_value_t * next_non_terminal
+            - values[t]
+        )
+        last_gae = (
+            delta
+            + gamma * gae_lambda
+            * next_non_terminal
+            * last_gae
+        )
+        advantages[t] = last_gae
+    returns = advantages + values
+    return advantages, returns
+
+class PPO:
+    def __init__(
+        self,
+        obs_dim=6,
+        action_dim=1,
+        action_limit=1.5,
+        learning_rate=3e-4,
+        gamma=0.99,
+        gae_lambda=0.95,
+        clip_coef=0.2,
+        value_coef=0.5,
+        entropy_coef=0.01,
+        update_epochs=10,
+        minibatch_size=64
+    ):
+        self.device = torch.device(
+            "cuda" if torch.cuda.is_available() else "cpu"
+        )
+        self.model = ActorCritic(
+            obs_dim=obs_dim,
+            action_dim=action_dim,
+            action_limit=action_limit
+        ).to(self.device)
+        self.optimizer = torch.optim.Adam(
+            self.model.parameters(),
+            lr=learning_rate
+        )
+        self.gamma = gamma
+        self.gae_lambda = gae_lambda
+        self.clip_coef = clip_coef
+        self.value_coef = value_coef
+        self.entropy_coef = entropy_coef
+        self.update_epochs = update_epochs
+        self.minibatch_size = minibatch_size
+        self.buffer = RolloutBuffer()
+
+    def select_action(self, observation):
+        obs = torch.as_tensor(
+            observation,
+            dtype=torch.float32,
+            device=self.device
+        )
+        with torch.no_grad():
+            action, log_prob, _, value, latent = (
+                self.model.get_action_and_value(obs)
+            )
+        self.buffer.store(
+            obs,
+            latent,
+            log_prob,
+            0.0,
+            False,
+            value
+        )
+        return action.cpu().numpy()
+
+    def store_reward(self, reward, done):
+        self.buffer.rewards[-1] = float(reward)
+        self.buffer.dones[-1] = float(done)
+
+    def update(self, next_observation, next_done):
+        data = self.buffer.get()
+        observations = data["observations"].to(self.device)
+        latent_actions = data["latent_actions"].to(self.device)
+        old_log_probs = data["log_probs"].to(self.device)
+        rewards = data["rewards"].to(self.device)
+        dones = data["dones"].to(self.device)
+        values = data["values"].to(self.device)
+        next_obs = torch.as_tensor(
+            next_observation,
+            dtype=torch.float32,
+            device=self.device
+        )
+        with torch.no_grad():
+            next_value = self.model.critic(next_obs).squeeze(-1)
+        advantages, returns = compute_gae(
+            rewards,
+            dones,
+            values,
+            next_value,
+            float(next_done),
+            gamma=self.gamma,
+            gae_lambda=self.gae_lambda
+        )
+        # Normalize advantages across the complete rollout
+        advantages = (
+            advantages - advantages.mean()
+        ) / (
+            advantages.std(unbiased=False) + 1e-8
+        )
+        batch_size = len(rewards)
+
+        for _ in range(self.update_epochs):
+            indices = torch.randperm(
+                batch_size,
+                device=self.device
+            )
+
+            for start in range(
+                0,
+                batch_size,
+                self.minibatch_size
+            ):
+                end = start + self.minibatch_size
+                batch_indices = indices[start:end]
+                _, new_log_probs, entropy, new_values, _ = (
+                    self.model.get_action_and_value(
+                        observations[batch_indices],
+                        latent_actions[batch_indices]
+                    )
+                )
+                losses = ppo_loss(
+                    new_log_probs,
+                    old_log_probs[batch_indices],
+                    advantages[batch_indices],
+                    new_values,
+                    returns[batch_indices],
+                    entropy,
+                    clip_coef=self.clip_coef,
+                    value_coef=self.value_coef,
+                    entropy_coef=self.entropy_coef
+                )
+                total_loss = losses[0]
+                self.optimizer.zero_grad()
+                total_loss.backward()
+                nn.utils.clip_grad_norm_(
+                    self.model.parameters(),
+                    max_norm=0.5
+                )
+                self.optimizer.step()
+        self.buffer.clear()
+        return {
+            "policy_loss": losses[1].item(),
+            "value_loss": losses[2].item(),
+            "entropy": losses[3].item()
+        }
+
+
+def ppo_loss(
+    new_log_probs,
+    old_log_probs,
+    advantages,
+    new_values,
+    returns,
+    entropy,
+    clip_coef=0.2,
+    value_coef=0.5,
+    entropy_coef=0.01
+):
+    # Probability ratio
+    log_ratio = new_log_probs - old_log_probs
+    ratio = torch.exp(log_ratio)
+    # Unclipped and clipped objectives
+    policy_loss_unclipped = ratio * advantages
+
+    policy_loss_clipped = torch.clamp(
+        ratio,
+        1 - clip_coef,
+        1 + clip_coef
+    ) * advantages
+
+    policy_loss = -torch.min(
+        policy_loss_unclipped,
+        policy_loss_clipped
+    ).mean()
+    # Critic loss
+    value_loss = 0.5 * (
+        new_values - returns
+    ).pow(2).mean()
+    # Entropy bonus
+    entropy_loss = entropy.mean()
+    # Total loss
+    total_loss = (
+        policy_loss
+        + value_coef * value_loss
+        - entropy_coef * entropy_loss
+    )
+    return (
+        total_loss,
+        policy_loss,
+        value_loss,
+        entropy_loss
+    )

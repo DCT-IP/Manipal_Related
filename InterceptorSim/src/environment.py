@@ -60,45 +60,46 @@ class InterceptorEnv:
             self.target.velocity - self.pursuer.velocity
         )
         observation = np.array([
-            relative_position[0],
-            relative_position[1],
-            relative_velocity[0],
-            relative_velocity[1],
+            relative_position[0]/ 1000.0,
+            relative_position[1]/ 1000.0,
+            relative_velocity[0]/ 30.0,
+            relative_velocity[1]/ 30.0,
             np.cos(self.pursuer.heading),
             np.sin(self.pursuer.heading)
         ])
         return observation
 
     def step(self, action):
-        # Apply pursuer's desired turn rate
-        self.pursuer.update(
-            turn_rate=action,
-            acceleration=0,
-            dt=self.dt
+        distance_before = np.linalg.norm(
+        self.target.position - self.pursuer.position
         )
-        # Initially, target follows straight-line movement
+        self.pursuer.update(
+        turn_rate=action,
+        acceleration=0,
+        dt=self.dt
+        )
         self.target.update(
-            turn_rate=0,
-            acceleration=0,
-            dt=self.dt
+        turn_rate=0,
+        acceleration=0,
+        dt=self.dt
         )
         self.current_step += 1
         distance = np.linalg.norm(
-            self.target.position - self.pursuer.position
+        self.target.position - self.pursuer.position
         )
         terminated = bool(distance <= self.capture_radius)
         truncated = bool(
-            self.current_step >= self.max_steps
-            and not terminated
-        )
-        # Simple initial reward
-        reward = -distance * 0.001
+        self.current_step >= self.max_steps
+        and not terminated
+    )
+        reward = 0.1 * (distance_before - distance) - 0.01
         if terminated:
             reward += 100
         observation = self._get_observation()
         info = {
-            "distance": distance,
-            "step": self.current_step,
-            "capture": terminated
+        "distance": distance,
+        "step": self.current_step,
+        "capture": terminated
         }
         return observation, reward, terminated, truncated, info
+

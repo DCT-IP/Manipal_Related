@@ -1,7 +1,6 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
 import numpy as np
 import torch
 from src.environment import InterceptorEnv
@@ -37,50 +36,60 @@ def train():
             env.step(float(action[0]))
         )
 
-        # Store only true terminal state (capture)
-        agent.store_reward(reward, terminated)
+        agent.store_transition_outcome(
+            reward,
+            terminated,
+            truncated,
+            next_observation
+        )
+
         episode_reward += reward
         episode_length += 1
-        observation = next_observation
 
-        # Handle episode completion
         if terminated or truncated:
             episode_rewards.append(episode_reward)
             episode_lengths.append(episode_length)
             captures.append(int(terminated))
+            if len(episode_rewards) >= 10:
+                recent_rewards = episode_rewards[-10:]
+                recent_lengths = episode_lengths[-10:]
+                recent_captures = captures[-10:]
+
+                print(
+        f"Last 10 Episodes | "
+        f"Avg Reward: {np.mean(recent_rewards):.2f} | "
+        f"Avg Length: {np.mean(recent_lengths):.2f} | "
+        f"Capture Rate: {np.mean(recent_captures) * 100:.1f}%"
+                )
             print(
                 f"Episode {len(episode_rewards)} | "
                 f"Reward: {episode_reward:.2f} | "
                 f"Length: {episode_length} | "
                 f"Captured: {terminated}"
             )
-
-            # Reset after storing the final observation
             observation = env.reset()
             episode_reward = 0.0
             episode_length = 0
+        else:
+            observation = next_observation
 
-        # PPO update
-        if timestep % rollout_steps == 0:
-            if terminated:
-                next_value_observation = next_observation
-                next_done = 1.0
-            elif truncated:
-                next_value_observation = next_observation
-                next_done = 0.0
-            else:
-                next_value_observation = observation
-                next_done = 0.0
-            losses = agent.update(
-                next_value_observation,
-                next_done
-            )
+        if len(agent.buffer) >= rollout_steps:
+            losses = agent.update()
             print(
                 f"\nUpdate at {timestep} steps | "
                 f"Policy Loss: {losses['policy_loss']:.4f} | "
                 f"Value Loss: {losses['value_loss']:.4f} | "
                 f"Entropy: {losses['entropy']:.4f}\n"
             )
+
+    if len(agent.buffer) > 0:
+        losses = agent.update()
+        print(
+            f"\nFinal Update | "
+            f"Policy Loss: {losses['policy_loss']:.4f} | "
+            f"Value Loss: {losses['value_loss']:.4f} | "
+            f"Entropy: {losses['entropy']:.4f}"
+        )
 
     Path("results").mkdir(exist_ok=True)
     torch.save(
@@ -95,5 +104,6 @@ def train():
             np.mean(captures) * 100,
             "%"
         )
+
 if __name__ == "__main__":
     train()

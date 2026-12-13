@@ -291,7 +291,12 @@ class PPO:
             advantages.std(unbiased=False) + 1e-8
         )
         batch_size = len(rewards)
-        final_losses = None
+        loss_totals = {
+                "policy_loss": 0.0,
+                "value_loss": 0.0,
+                "entropy": 0.0
+        }
+        num_updates = 0
 
         for _ in range(self.update_epochs):
             indices = torch.randperm(
@@ -330,12 +335,25 @@ class PPO:
                     max_norm=0.5
                 )
                 self.optimizer.step()
-                final_losses = losses
+                loss_totals["policy_loss"] += losses[1].item()
+                loss_totals["value_loss"] += losses[2].item()
+                loss_totals["entropy"] += losses[3].item()
+                num_updates += 1
         result = {
-            "policy_loss": final_losses[1].item(),
-            "value_loss": final_losses[2].item(),
-            "entropy": final_losses[3].item()
+                key: value / num_updates
+                for key, value in loss_totals.items()
         }
+
+        result["explained_variance"] = (
+    1 - torch.var(returns - values, unbiased=False)
+    / (torch.var(returns, unbiased=False) + 1e-8)
+        )
+
+        result["mean_return"] = returns.mean().item()
+        result["return_std"] = returns.std(unbiased=False).item()
+        result["policy_std"] = torch.exp(
+    self.model.log_std
+).mean().item()
         self.buffer.clear()
         return result
 

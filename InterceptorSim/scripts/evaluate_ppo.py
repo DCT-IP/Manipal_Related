@@ -45,6 +45,8 @@ def evaluate():
             env.step(action)
         )
         actions.append(action)
+        print("First 20 actions:", actions[:20])
+        print("Last 20 actions:", actions[-20:])
         distances.append(info["distance"])
         trajectory.append(env.pursuer.position.copy())
         target_trajectory.append(env.target.position.copy())

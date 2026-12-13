@@ -80,6 +80,10 @@ def train():
                 f"Policy Loss: {losses['policy_loss']:.4f} | "
                 f"Value Loss: {losses['value_loss']:.4f} | "
                 f"Entropy: {losses['entropy']:.4f}\n"
+                f"Explained Variance: {losses['explained_variance']:.4f} | "
+                f"Mean Return: {losses['mean_return']:.2f} | "
+                f"Return Std: {losses['return_std']:.2f} | "
+                f"Policy Std: {losses['policy_std']:.4f}\n"
             )
 
     if len(agent.buffer) > 0:

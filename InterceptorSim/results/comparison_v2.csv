@@ -1,0 +1,4 @@
+controller,capture_rate_percent,mean_minimum_distance,mean_episode_length_steps,mean_capture_steps,evaluation_episodes,seed_start,seed_end
+PPO,100.00,4.248,278.52,278.52,100,1000,1099
+Pure Pursuit,100.00,4.854,463.52,463.52,100,1000,1099
+Proportional Navigation,100.00,4.475,342.26,342.26,100,1000,1099
